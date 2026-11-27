@@ -9,6 +9,158 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.9.103"
+  description="Released - 2026-11-27"
+  tags={["Release", "Studio", "Core", "CLI"]}
+>
+Sealed previews can now hold stage acts, show removed elements as ghosts, and run Delete and arrow nudges in the frame. Cloud renders find files with percent-escaped names, and Windows renders no longer stall on long paths or a hung taskkill.
+
+## Features
+
+- **Studio:** Let a host take presses in a sealed film during a text edit ([831e2ff12](https://github.com/heygen-com/hyperframes/commit/831e2ff1215a4e8aba571300743fdba82bcfd883), [#8968](https://github.com/heygen-com/hyperframes/pull/8968)).
+- **Core:** Stand a removed element back as a ghost in a sealed preview ([ad49fd5b9](https://github.com/heygen-com/hyperframes/commit/ad49fd5b933299b0fb76ac80e895869bd41dd920), [#8956](https://github.com/heygen-com/hyperframes/pull/8956)).
+- **Runtime:** Expose frame-presented request and preview health metrics ([2192cf60c](https://github.com/heygen-com/hyperframes/commit/2192cf60cad23812fe288273f0858da1e9feca95), [#8933](https://github.com/heygen-com/hyperframes/pull/8933)).
+- **Core:** Tell the host where a press lands during a sealed text edit ([8a6e87fbe](https://github.com/heygen-com/hyperframes/commit/8a6e87fbe86fa9289bb7c1bb9ec4595e2d72ab24), [#8957](https://github.com/heygen-com/hyperframes/pull/8957)).
+- **Studio:** Handle canvas Delete and arrow-key nudge in opaque preview runtime ([0c6f11a56](https://github.com/heygen-com/hyperframes/commit/0c6f11a56857f44dca010fa9e5ec2bb68a963ea9), [#8935](https://github.com/heygen-com/hyperframes/pull/8935)).
+- **Core:** Sealed previews can run Delete and arrow nudges in-frame once Studio arms them ([79a4ee066](https://github.com/heygen-com/hyperframes/commit/79a4ee066afe05c567a95abf59173725576f24a4), [#8946](https://github.com/heygen-com/hyperframes/pull/8946)).
+- **Lint:** Warn when a 3D-transformed element is far larger than the stage ([fa9f170f3](https://github.com/heygen-com/hyperframes/commit/fa9f170f325c0633a8d58ef812cd1310d22e5dcb), [#8945](https://github.com/heygen-com/hyperframes/pull/8945)).
+- **Core:** Hold and draw stage acts inside a sealed preview over the editing port ([223a9cf67](https://github.com/heygen-com/hyperframes/commit/223a9cf67497f4b9d728719d6c1f53199d5174c6), [#8950](https://github.com/heygen-com/hyperframes/pull/8950)).
+
+## Fixes
+
+- **Core:** Never read an element id as a stage index path ([abe6c94ec](https://github.com/heygen-com/hyperframes/commit/abe6c94ec5dac82ec303bf31f02f8d5643397693), [#8954](https://github.com/heygen-com/hyperframes/pull/8954)).
+- **CLI:** A Windows browser close no longer freezes the CLI when taskkill hangs ([ff28ab33d](https://github.com/heygen-com/hyperframes/commit/ff28ab33d5e64417fa07a5e3483eb0f21b13c2fa), [#8965](https://github.com/heygen-com/hyperframes/pull/8965)).
+- **Producer:** Preserve absent methods on early-stub timeline proxies ([82a208fcb](https://github.com/heygen-com/hyperframes/commit/82a208fcb8b87e7ef6f5de677085889353f2cbb4), [#8947](https://github.com/heygen-com/hyperframes/pull/8947)).
+- **Core:** A held stage act still hears frame keys while sealed canvas keys are armed ([8fe81cb7b](https://github.com/heygen-com/hyperframes/commit/8fe81cb7baa8b4e7667048983d9745c7a4017552), [#8959](https://github.com/heygen-com/hyperframes/pull/8959)).
+- **CLI:** Cloud render finds files whose names the page writes with a percent escape ([3c85fbcde](https://github.com/heygen-com/hyperframes/commit/3c85fbcde6eff6218fff2542ddd7473e75eea617), [#8960](https://github.com/heygen-com/hyperframes/pull/8960)).
+- **Lint:** The 3D layer size warning skips keyframe steps ([afa27ba73](https://github.com/heygen-com/hyperframes/commit/afa27ba73510efb2a8bf246914c5ac123ac01d38), [#8958](https://github.com/heygen-com/hyperframes/pull/8958)).
+- **Render:** Handle missing temp dir and long Windows paths in render staging ([4fca68b23](https://github.com/heygen-com/hyperframes/commit/4fca68b23561e3f1271b876ed4715dce9c7cf208), [#8955](https://github.com/heygen-com/hyperframes/pull/8955)).
+- **Studio Server:** Reopening a history no longer reads its records on the caller's thread ([d8a2f5009](https://github.com/heygen-com/hyperframes/commit/d8a2f500906709ede002a60b1a0128b07a4db0ce), [#8952](https://github.com/heygen-com/hyperframes/pull/8952)).
+- **Share:** Keep source sync destinations in local configuration ([113b4d875](https://github.com/heygen-com/hyperframes/commit/113b4d875d8fe05e711be928cdc7deaa0eff04a7), [#8942](https://github.com/heygen-com/hyperframes/pull/8942)).
+
+## Internal
+
+- **Studio:** A failed copy test waits for each copy's read, not 10 ms ([8cb53b8fd](https://github.com/heygen-com/hyperframes/commit/8cb53b8fd57d8eedd33d3d5dcb2ca5c0ed6ac5ae), [#8964](https://github.com/heygen-com/hyperframes/pull/8964)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.9.102...v0.9.103).
+</Update>
+
+<Update
+  label="HyperFrames v0.9.102"
+  description="Released - 2026-11-27"
+  tags={["Release", "CLI", "Studio Server", "Core"]}
+>
+Studio stays responsive when a preview asks for paused frames or the disk holding a history lock stops answering. The CLI reports EPIPE crashes from browser pipes, and core starts safely when the page has no body yet.
+
+## Fixes
+
+- **CLI:** Report non-stdio EPIPE crashes and guard launched browser pipes ([bd477dc45](https://github.com/heygen-com/hyperframes/commit/bd477dc45215c70d98879bb5f3cb9f170184e7e9), [#8949](https://github.com/heygen-com/hyperframes/pull/8949)).
+- **Studio Server:** A history lock on a disk that stops answering no longer freezes the app ([281db3bd6](https://github.com/heygen-com/hyperframes/commit/281db3bd6dfd0cb914f44c3bcfd6f752c86d9c4f), [#8948](https://github.com/heygen-com/hyperframes/pull/8948)).
+- **Core:** Guard runtime init and paused video observer when document.body is null ([0c3bd551e](https://github.com/heygen-com/hyperframes/commit/0c3bd551e2cd8dd2d1dcb5540c8240e1120a7d48), [#8936](https://github.com/heygen-com/hyperframes/pull/8936)).
+- **Studio:** Keep the editor responsive when a preview asks for paused frames ([5d0d9945d](https://github.com/heygen-com/hyperframes/commit/5d0d9945d5c44182d8bd04ae1bebbaa257f1cc09), [#8943](https://github.com/heygen-com/hyperframes/pull/8943)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.9.101...v0.9.102).
+</Update>
+
+<Update
+  label="HyperFrames v0.9.101"
+  description="Released - 2026-11-26"
+  tags={["Release", "Core", "Studio", "Producer"]}
+>
+Studio's crop frame, rotate handle and group outlines now move with the selection, and hosts can measure the preview stage. Renders read the right CPU quota and probe inline audio correctly.
+
+## Features
+
+- **Core:** Measure preview stage layout and styles over the editing port ([f00e93479](https://github.com/heygen-com/hyperframes/commit/f00e93479546eca4c7d841859174fe32d53b2564), [#8937](https://github.com/heygen-com/hyperframes/pull/8937)).
+
+## Fixes
+
+- **Studio:** Move crop frame and rotate handle with the selection box ([fcaf8ca87](https://github.com/heygen-com/hyperframes/commit/fcaf8ca87aab4b4ff5ad3d609ebcd92ee896ac3c), [#8931](https://github.com/heygen-com/hyperframes/pull/8931)).
+- **Producer:** Materialize runtime blob and inline data audio during probe ([c7b6c71f9](https://github.com/heygen-com/hyperframes/commit/c7b6c71f9c2bd1fffd8e514a079e19e0dc77fb23), [#8932](https://github.com/heygen-com/hyperframes/pull/8932)).
+- **Studio:** Sealed nudge starts from read-ahead without waiting on overlay rect ([8e380494b](https://github.com/heygen-com/hyperframes/commit/8e380494bd729895bd0003f4a2b6c1572567f998), [#8926](https://github.com/heygen-com/hyperframes/pull/8926)).
+- **CLI:** Project links are read, not followed, before a LUT path is judged inside the project ([707fe93ab](https://github.com/heygen-com/hyperframes/commit/707fe93ab81302bec4a63901a61664b491c5d168), [#8783](https://github.com/heygen-com/hyperframes/pull/8783)).
+- **Engine:** The CPU quota is read from the process's own cgroup, as Node counts it ([14d8a2d0c](https://github.com/heygen-com/hyperframes/commit/14d8a2d0cf6e39cdb1c7265a6640413d99106f38), [#8266](https://github.com/heygen-com/hyperframes/pull/8266)).
+- **Engine:** Wait briefly for Chrome's exit status before reporting a lost render page ([190cd296d](https://github.com/heygen-com/hyperframes/commit/190cd296d5214dce7419400d470aa854925bfeb5), [#8928](https://github.com/heygen-com/hyperframes/pull/8928)).
+- **Studio:** A dragged group's outline moves with its layers ([ef7b0e517](https://github.com/heygen-com/hyperframes/commit/ef7b0e51739f9aad9d0f7b87eb06e93b2881c667), [#8919](https://github.com/heygen-com/hyperframes/pull/8919)).
+- **CLI:** Cloud render checks archive size before uploading media ([b2a52ce28](https://github.com/heygen-com/hyperframes/commit/b2a52ce288b390744b476ec234430c8a791f4191), [#8924](https://github.com/heygen-com/hyperframes/pull/8924)).
+
+## Internal
+
+- **Studio:** The edit bench records a sealed drag's raw pointer steps ([9738af6b5](https://github.com/heygen-com/hyperframes/commit/9738af6b5cd4c45d080285b46d007875f478bf12), [#8930](https://github.com/heygen-com/hyperframes/pull/8930)).
+- Installs run only the install scripts of packages the repo lists ([c69f79ac3](https://github.com/heygen-com/hyperframes/commit/c69f79ac34d8ed110f7c80a666d99311d10ca2de), [#8927](https://github.com/heygen-com/hyperframes/pull/8927)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.9.100...v0.9.101).
+</Update>
+
+<Update
+  label="HyperFrames v0.9.100"
+  description="Released - 2026-11-26"
+  tags={["Release", "Studio"]}
+>
+Sealed group moves, resizes and rotations now update the preview right away, and selection outlines and handles stay lined up while dragging. Studio also stays responsive on oversized preview replies and logs whether a failed preview reload came from the project or Studio.
+
+## Features
+
+- **Studio:** Export shownPreviewFrame so hosts read the promoted preview frame ([3152860f0](https://github.com/heygen-com/hyperframes/commit/3152860f0810dde65f38750b26bd3e4fe737b60d), [#8917](https://github.com/heygen-com/hyperframes/pull/8917)).
+
+## Fixes
+
+- **Studio:** A failed preview reload logs whether the project or our code threw ([94336f7bf](https://github.com/heygen-com/hyperframes/commit/94336f7bf1cec9d07e66fecfad20737fddc34d50), [#8920](https://github.com/heygen-com/hyperframes/pull/8920)).
+- **Studio:** Sealed group moves, resizes and rotations reach the preview as early as single moves ([b080e0864](https://github.com/heygen-com/hyperframes/commit/b080e0864ef2148e36af60b116ea8ea3093fec40), [#8912](https://github.com/heygen-com/hyperframes/pull/8912)).
+- **Studio:** Stay responsive when a preview frame answers with an oversized list ([5d9076feb](https://github.com/heygen-com/hyperframes/commit/5d9076febb898ff7b532383dc6fd5a4ebd078147), [#8900](https://github.com/heygen-com/hyperframes/pull/8900)).
+- **Studio:** A turned or small selection's outline moves with the layer while dragging ([399fc7667](https://github.com/heygen-com/hyperframes/commit/399fc76671f1f8170edb62327811ec22f24f6f0f), [#8921](https://github.com/heygen-com/hyperframes/pull/8921)).
+- **Studio:** A sealed resize stops asking the frame for an uncropped layer's size every step ([c29ebb009](https://github.com/heygen-com/hyperframes/commit/c29ebb00952ac25bcd16afdaa02faa0cddfb5f99), [#8895](https://github.com/heygen-com/hyperframes/pull/8895)).
+- **Studio:** The selection handles move with the box and the layer while dragging ([fe711f7b4](https://github.com/heygen-com/hyperframes/commit/fe711f7b43e4763d4cff8517c6aedf7d33529d30), [#8909](https://github.com/heygen-com/hyperframes/pull/8909)).
+
+## Internal
+
+- **Studio:** The edit accuracy bench measures a sealed preview in its own process ([7c217d9fd](https://github.com/heygen-com/hyperframes/commit/7c217d9fdf3e32c628953f7325ddd90e0ff94392), [#8918](https://github.com/heygen-com/hyperframes/pull/8918)).
+- **Studio:** The moved-project history test no longer fails at random on Windows ([36325eb49](https://github.com/heygen-com/hyperframes/commit/36325eb49b2ff99d46c951b9ee06ca75b4f37841), [#8916](https://github.com/heygen-com/hyperframes/pull/8916)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.9.99...v0.9.100).
+</Update>
+
+<Update
+  label="HyperFrames v0.9.99"
+  description="Released - 2026-11-26"
+  tags={["Release", "Studio", "Player", "Share", "Producer"]}
+>
+Sealed previews now keep up with drags, presses and deletes like open ones, and Escape cancels a held drag. Fonts in dot-prefixed folders load in previews, renders and shares, and jumping while playing keeps the synced sound.
+
+## Fixes
+
+- **Producer:** A frame coverage abort names the clip's source and window ([971499e9d](https://github.com/heygen-com/hyperframes/commit/971499e9d5e43e3915467f671e89a68e0f553be6), [#8828](https://github.com/heygen-com/hyperframes/pull/8828)).
+- **Studio:** A sealed move that rewrites no script rebinds in place instead of reloading the film ([274bc21ef](https://github.com/heygen-com/hyperframes/commit/274bc21efc7e74b8f9d77207e4644f5d6563478d), [#8814](https://github.com/heygen-com/hyperframes/pull/8814)).
+- **Studio:** A held canvas drag cancels on Escape or when the tab is hidden ([024d0637d](https://github.com/heygen-com/hyperframes/commit/024d0637da09afc4823f64ddecb7a4f66bc47194), [#8913](https://github.com/heygen-com/hyperframes/pull/8913)).
+- **Studio:** A deleted clip's selection outline leaves with the clip ([7d716974f](https://github.com/heygen-com/hyperframes/commit/7d716974f469c39b731acdde5fac308fbbf0f7b4), [#8914](https://github.com/heygen-com/hyperframes/pull/8914)).
+- Load referenced dot-prefixed fonts in preview and rendering ([3069ec841](https://github.com/heygen-com/hyperframes/commit/3069ec8419b75eee06eeda6a0240705dc2cbf18a), [#8905](https://github.com/heygen-com/hyperframes/pull/8905)).
+- **Player:** A sealed film is no longer offered fullscreen ([fca0cec2e](https://github.com/heygen-com/hyperframes/commit/fca0cec2e2774bdab92266358eca4f80f9fc8dc9), [#8910](https://github.com/heygen-com/hyperframes/pull/8910)).
+- **Studio:** A deleted clip leaves a sealed preview in the same frame it leaves an unsealed one ([7dfe2c2d5](https://github.com/heygen-com/hyperframes/commit/7dfe2c2d508ca461f5047057bb01775223370b8c), [#8903](https://github.com/heygen-com/hyperframes/pull/8903)).
+- **Studio:** A press on a sealed preview starts at once, as it does on an open one ([a3b5fe09b](https://github.com/heygen-com/hyperframes/commit/a3b5fe09bfcc847ec5c97ff86ea9e5414b8f6467), [#8904](https://github.com/heygen-com/hyperframes/pull/8904)).
+- **Player:** A film's scene or clip list the player refuses is logged, not silent ([1cf88400d](https://github.com/heygen-com/hyperframes/commit/1cf88400df371a0442dae957e37970e6b210c1d5), [#8906](https://github.com/heygen-com/hyperframes/pull/8906)).
+- **Studio:** A sealed drag's draft reaches the frame ahead of Studio's display refresh reads ([ab2b12c82](https://github.com/heygen-com/hyperframes/commit/ab2b12c82992589b15571e6dee3221aa11bf05fc), [#8907](https://github.com/heygen-com/hyperframes/pull/8907)).
+- **Studio:** Caption words and grade cards read only a frame list Studio can bound ([279d06703](https://github.com/heygen-com/hyperframes/commit/279d06703e7540e9ef7ced8841f5fd48389dad69), [#8901](https://github.com/heygen-com/hyperframes/pull/8901)).
+- **Share:** Include explicitly referenced dot-prefixed fonts ([5b8bd85f3](https://github.com/heygen-com/hyperframes/commit/5b8bd85f3e2d09bb239eae2c96a855abe8e2e8f9), [#8889](https://github.com/heygen-com/hyperframes/pull/8889)).
+- **Player:** Jumping while playing no longer drops synced sound on a stale update ([4a82d2bad](https://github.com/heygen-com/hyperframes/commit/4a82d2bad1607bbe45634f517e9dd4d273a6c369), [#8908](https://github.com/heygen-com/hyperframes/pull/8908)).
+- **Player:** The page showing a film stays responsive when the film sends an oversized list ([b754f7c10](https://github.com/heygen-com/hyperframes/commit/b754f7c10934cf549774c37b97481da6b572f4f1), [#8897](https://github.com/heygen-com/hyperframes/pull/8897)).
+- **Studio:** A sealed preview's requests reach the frame at once and in the order Studio asked ([c7b6b8baf](https://github.com/heygen-com/hyperframes/commit/c7b6b8baf1bc2dedec26147c80d087c907219234), [#8898](https://github.com/heygen-com/hyperframes/pull/8898)).
+- **Studio:** A sealed drag sends each step to the preview as the pointer moves ([a3c190dff](https://github.com/heygen-com/hyperframes/commit/a3c190dffe2a7361fcbebfe3ad6e75fc182b2c14), [#8899](https://github.com/heygen-com/hyperframes/pull/8899)).
+- **Studio:** Trimming a looped or overlong clip no longer collapses it to its source length ([4485e5bac](https://github.com/heygen-com/hyperframes/commit/4485e5bac75d03737819e3264ea120d7f81945d1), [#8860](https://github.com/heygen-com/hyperframes/pull/8860)).
+- **Player:** Ignore a paused heartbeat that arrives before play lands ([e7153af5c](https://github.com/heygen-com/hyperframes/commit/e7153af5c6e59b0ab705ece916bea0d5171b09af), [#8894](https://github.com/heygen-com/hyperframes/pull/8894)).
+
+## Catalog
+
+- **Catalog:** Check out full history in the catalog build job so the drift check finds main ([e81b62500](https://github.com/heygen-com/hyperframes/commit/e81b625000a5eac721413612da3c4c521d8b69b5), [#8902](https://github.com/heygen-com/hyperframes/pull/8902)).
+- **Catalog:** Build the catalog in a job with no secrets and publish from one that installs nothing ([846cec3d6](https://github.com/heygen-com/hyperframes/commit/846cec3d60adade35d344610444fae1a25c7981f), [#8896](https://github.com/heygen-com/hyperframes/pull/8896)).
+
+## Internal
+
+- **CLI:** A rename mid-install waits for the project history to finish writing ([5b893ed8f](https://github.com/heygen-com/hyperframes/commit/5b893ed8f6e0065f8a976b5b2c88ed9d5b188b09), [#8890](https://github.com/heygen-com/hyperframes/pull/8890)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.9.98...v0.9.99).
+</Update>
+
+<Update
   label="HyperFrames v0.9.98"
   description="Released - 2026-11-26"
   tags={["Release", "Studio", "Studio Server", "Engine", "Producer"]}

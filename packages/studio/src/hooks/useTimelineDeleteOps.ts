@@ -14,6 +14,7 @@ import {
   resolveTimelineIdForSelection,
 } from "../utils/studioHelpers";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
+import type { ApplyMarqueeSelection } from "./useTimelineEditingTypes";
 import { buildPatchTarget, syncCompositionDurationWithEnd } from "./timelineEditingHelpers";
 import { timingGestureStep } from "./timelineTimingSync";
 import { captureDurationRollback, removeIframeTimelineElements } from "./previewTimingPatch";
@@ -77,6 +78,7 @@ interface UseTimelineDeleteOpsOptions {
   previewIframeRef: RefObject<HTMLIFrameElement | null>;
   /** The canvas selections (primary and group) when the delete starts. */
   canvasSelectionsRef?: RefObject<readonly DomEditSelection[]>;
+  applyMarqueeSelectionRef?: RefObject<ApplyMarqueeSelection>;
   editQueueRef: TimelineEditQueue;
   /** The same atomic multi-clip move commit the track-gap menu uses, reused
    *  to ripple the main track after a delete, folded into the delete's own
@@ -122,6 +124,7 @@ export function useTimelineDeleteOps({
   forceReloadSdkSession,
   previewIframeRef,
   canvasSelectionsRef,
+  applyMarqueeSelectionRef,
   editQueueRef,
   handleTimelineGroupMove,
 }: UseTimelineDeleteOpsOptions) {
@@ -132,14 +135,25 @@ export function useTimelineDeleteOps({
   // fallow-ignore-next-line complexity
   const handleTimelineElementsDelete = useCallback(
     // fallow-ignore-next-line complexity
-    async (selection: TimelineElement[], alsoUnlink: readonly TimelineElement[] = []) => {
+    async (
+      selection: TimelineElement[],
+      alsoUnlink: readonly TimelineElement[] = [],
+      onSettled?: (ok: boolean) => void,
+    ) => {
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
+        onSettled?.(false);
         return;
       }
-      if (!editQueueRef.projectId) throw new Error("No active project");
+      if (!editQueueRef.projectId) {
+        onSettled?.(false);
+        throw new Error("No active project");
+      }
       const [element] = selection;
-      if (!element) return;
+      if (!element) {
+        onSettled?.(false);
+        return;
+      }
       const label =
         selection.length === 1 ? getTimelineElementLabel(element) : `${selection.length} clips`;
 
@@ -183,6 +197,9 @@ export function useTimelineDeleteOps({
           activeCompPath,
           selectedElements,
         );
+        const removed = new Set(selectedElements.values());
+        const gone = (canvasSelectionsRef?.current ?? []).filter((s) => removed.has(s.element));
+        if (gone.length > 0) applyMarqueeSelectionRef?.current(gone, "subtract");
         usePlayerStore.getState().setElements(applyRippleShifts(survivors, rippleChanges));
         const deleted = enqueueTimelineEdit(editQueueRef, async (pid) => {
           await saveServerRewriteWithHistory({
@@ -279,11 +296,15 @@ export function useTimelineDeleteOps({
           }
         }
 
-        if (isClosed(editQueueRef)) return;
+        if (isClosed(editQueueRef)) {
+          onSettled?.(true);
+          return;
+        }
         usePlayerStore.getState().setSelectedElementId(null);
         usePlayerStore.getState().setSelectedElementIds(new Set());
         forceReloadSdkSession?.();
         reloadPreview();
+        onSettled?.(true);
         // A failed ripple already showed its own toast above; the user did one
         // thing (delete), so they get one message, not this generic follow-up too.
         if (!rippleFailed) {
@@ -298,6 +319,7 @@ export function useTimelineDeleteOps({
           );
         }
       } catch (error) {
+        onSettled?.(false);
         const message = error instanceof Error ? error.message : "Failed to delete timeline clip";
         showToast(message);
       }
@@ -312,6 +334,7 @@ export function useTimelineDeleteOps({
       forceReloadSdkSession,
       previewIframeRef,
       canvasSelectionsRef,
+      applyMarqueeSelectionRef,
       editQueueRef,
       handleTimelineGroupMove,
     ],
