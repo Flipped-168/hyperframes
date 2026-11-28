@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_FONT_FACES, MAX_QUERY_MATCHES } from "@hyperframes/core/runtime/editing-port";
+import {
+  MAX_FONT_FACES,
+  MAX_QUERY_MATCHES,
+  PAGE_LEFT,
+  PAGE_SHOWN,
+} from "@hyperframes/core/runtime/editing-port";
 import { MAX_FRAME_CLIPS } from "./manifestClips";
 import {
   AGENT_PROBE_MS,
@@ -9,6 +14,7 @@ import {
   PREVIEW_REJECTED,
   releaseEndedGestureHolds,
   previewAnswer,
+  previewComputedStyles,
   previewComputedStylesOfEvery,
   previewConsoleErrors,
   previewFontFaces,
@@ -19,6 +25,7 @@ import {
   previewRequest,
   previewSeekPainted,
   setFrameLoopStart,
+  watchStudioNavigations,
 } from "./previewChannel";
 import { bridgePlaybackAdapter, watchPreviewFrame } from "./bridgePlayback";
 import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
@@ -107,6 +114,68 @@ describe("previewEditingClient", () => {
     iframe.dispatchEvent(new Event("load"));
     expect(previewEditingClient(iframe)).not.toBe(first);
     await expect(asked).resolves.toEqual({ waited: false });
+    expect(handed).toHaveBeenCalledOnce();
+  });
+
+  it("opens a channel only for the load that follows Studio's first write to the frame", async () => {
+    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+    closers.push(watchStudioNavigations(iframe));
+    iframe.setAttribute("src", "/api/projects/demo/preview");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).resolves.toEqual({
+      waited: false,
+    });
+    const posted = vi.spyOn(iframe.contentWindow!, "postMessage");
+
+    iframe.setAttribute("src", "/api/projects/demo/preview?again=1");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_LEFT, page: "studios" });
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).rejects.toMatchObject({
+      code: "disposed",
+    });
+
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).rejects.toMatchObject({
+      code: "disposed",
+    });
+    expect(posted).not.toHaveBeenCalled();
+    expect(handed).toHaveBeenCalledOnce();
+  });
+
+  it("opens no channel to a page that replaced Studio's before its own load", async () => {
+    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+    const stop = watchStudioNavigations(iframe);
+    closers.push(stop);
+    const posted = vi.spyOn(iframe.contentWindow!, "postMessage");
+    fromFrame(frame, { type: PAGE_SHOWN, page: "before" });
+    iframe.setAttribute("src", "/api/projects/demo/preview");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_LEFT, page: "before" });
+    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
+    fromFrame(frame, { type: PAGE_LEFT, page: "studios" });
+    fromFrame(frame, { type: PAGE_SHOWN, page: "posted by the page that came next" });
+    iframe.dispatchEvent(new Event("load"));
+    const client = previewEditingClient(iframe);
+    await expect(client.request("wait-for-seek", {})).rejects.toMatchObject({ code: "disposed" });
+    expect(posted).not.toHaveBeenCalled();
+    expect(handed).not.toHaveBeenCalled();
+  });
+
+  it("keeps the channel when the page Studio navigated away from says it left", async () => {
+    const { iframe, frame, handed } = servedFrame(() => ({ waited: false }));
+    closers.push(watchStudioNavigations(iframe));
+    fromFrame(frame, { type: PAGE_SHOWN, page: "before" });
+    iframe.setAttribute("src", "/api/projects/demo/preview");
+    await Promise.resolve();
+    fromFrame(frame, { type: PAGE_LEFT, page: "before" });
+    fromFrame(frame, { type: PAGE_SHOWN, page: "studios" });
+    iframe.dispatchEvent(new Event("load"));
+    await expect(previewEditingClient(iframe).request("wait-for-seek", {})).resolves.toEqual({
+      waited: false,
+    });
     expect(handed).toHaveBeenCalledOnce();
   });
 
@@ -218,8 +287,10 @@ describe("previewEditingClient", () => {
       queueMicrotask(() => {
         port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
           if (event.data.kind === "runtime-snapshot") return;
+          if (event.data.kind === "hello")
+            return port.postMessage({ v: 2, id: event.data.id, ok: true });
           const error = { code: "invalid-params", message: "timing value too long" };
-          port.postMessage({ v: 1, id: event.data.id, ok: false, error });
+          port.postMessage({ v: 2, id: event.data.id, ok: false, error });
         };
       });
     closers.push(serveEditingRequests(frame, () => null, answerWithError));
@@ -292,6 +363,53 @@ describe("the clip lists in a runtime snapshot", () => {
     expect(await previewClipParents(iframe)).toEqual(new Map());
     expect(await previewClipManifest(iframe)).toBeNull();
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe("style values in a frame's computed-styles reply", () => {
+  const reported: Record<string, string> = {
+    color: "var(--none, url(https://probe.invalid/a))",
+    "background-color": "rgb(1, 2, 3)",
+    "box-shadow": "0 0 4px var(--none, url(https://probe.invalid/b))",
+    filter: "url(https://probe.invalid/c#f)",
+    "clip-path": "url(https://probe.invalid/d)",
+    "border-top-style": "u\\72l(https://probe.invalid/e)",
+    "font-family": "Inter, sans-serif",
+    "background-image": 'url("https://cdn.example/a.png")',
+    "backdrop-filter": "-webkit-image-set(url(https://probe.invalid/f) 1x)",
+  };
+
+  it("reach Studio only when they cannot load anything in Studio's page", async () => {
+    const { iframe } = servedFrame((kind) =>
+      kind === "computed-styles" ? { styles: reported } : null,
+    );
+    const read = await previewComputedStyles(
+      iframe,
+      { handle: "0123456789abcdef:1" },
+      Object.keys(reported),
+    );
+    expect(read).toEqual({
+      "background-color": "rgb(1, 2, 3)",
+      "font-family": "Inter, sans-serif",
+      "background-image": 'url("https://cdn.example/a.png")',
+    });
+  });
+
+  it("keep long values a browser computes and names that only look like a call", async () => {
+    const real: Record<string, string> = {
+      "background-image": `url("data:image/png;base64,${"iVBORw0KGgo".repeat(600)}")`,
+      "clip-path": `polygon(${Array.from({ length: 400 }, (_, i) => `${i % 100}% ${(i * 7) % 100}%`).join(", ")})`,
+      "font-family": '"Stock image (bold)", sans-serif',
+    };
+    const { iframe } = servedFrame((kind) =>
+      kind === "computed-styles" ? { styles: real } : null,
+    );
+    const read = await previewComputedStyles(
+      iframe,
+      { handle: "0123456789abcdef:1" },
+      Object.keys(real),
+    );
+    expect(read).toEqual(real);
   });
 });
 

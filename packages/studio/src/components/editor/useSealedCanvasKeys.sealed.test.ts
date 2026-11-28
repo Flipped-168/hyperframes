@@ -13,6 +13,7 @@ import {
   keepKeyboardOutOfSealedFrame,
 } from "../../player/lib/sealedFrameKeyboard";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
+import { getStudioKeys, setStudioKeys } from "../../player/components/studioShortcuts";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
 import type { DomEditSelection } from "./domEditing";
@@ -23,7 +24,11 @@ import { keepGestureStartReadAhead } from "./gestureStartReadAhead";
 import type { UseDomEditOverlayGesturesOptions } from "./domEditOverlayGestures";
 import { standInFor } from "./previewSelection";
 import { useDomEditNudge, type UseDomEditNudgeParams } from "./useDomEditNudge";
-import { useSealedCanvasKeys, type CanvasDeleteHandler } from "./useSealedCanvasKeys";
+import {
+  onSealedCanvasCancel,
+  useSealedCanvasKeys,
+  type CanvasDeleteHandler,
+} from "./useSealedCanvasKeys";
 
 installReactActEnvironment();
 
@@ -182,6 +187,7 @@ async function setupSealedCanvas(options?: {
       allowCanvasMovement: !options?.readOnly,
       readOnly: Boolean(options?.readOnly),
       inlineTextEditing: false,
+      holdsPress: () => overlayHold.held,
       onDeleteSelection,
       applyRuntimeNudge,
       onNudgeSavingChangeRef,
@@ -207,7 +213,13 @@ async function setupSealedCanvas(options?: {
   };
 }
 
+const activation = { isActive: true };
+Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
+const overlayHold = { held: false };
+
 beforeEach(() => {
+  activation.isActive = true;
+  overlayHold.held = false;
   readAhead.cold = false;
   __resetForTests();
   vi.mocked(previewRequest).mockClear();
@@ -510,4 +522,86 @@ it("saves a delayed group Delete on the members the frame removed, not the group
   await vi.waitFor(() => expect(deleted).toEqual([["a", "b"]]));
   expect(document.getElementById("c")).not.toBeNull();
   expect(document.getElementById("d")).not.toBeNull();
+});
+
+it("acts on a frame's Delete or forwarded key only while the person has just clicked or pressed a key", async () => {
+  const onDelete = vi.fn();
+  const { overlay, iframe } = await setupSealedCanvas({ onDeleteSelection: onDelete });
+  const forwarded: string[] = [];
+  const onStudioKey = (e: KeyboardEvent) => {
+    if (!e.isTrusted) forwarded.push(`${e.shiftKey ? "Shift+" : ""}${e.key}/${e.code}`);
+  };
+  window.addEventListener("keydown", onStudioKey, true);
+  onTestFinished(() => window.removeEventListener("keydown", onStudioKey, true));
+  // Bound, so the frame forwards them and only Studio's own check can stop them.
+  setStudioKeys({ fullscreen: "shift+Escape", split: "alt+Escape", record: "ctrl+Escape" });
+  onTestFinished(() => setStudioKeys(null));
+  const { fullscreen, split, record } = getStudioKeys();
+  const modifiedEscapes = [fullscreen, split, record];
+  expect(modifiedEscapes).toEqual(["shift+Escape", "alt+Escape", "ctrl+Escape"]);
+  clickCanvas(overlay);
+  await waitForArm(
+    (p) =>
+      (p.deleteHandles as string[]).length > 0 &&
+      modifiedEscapes.every((combo) => (p.forwardCombos as string[]).includes(combo)),
+  );
+
+  activation.isActive = false;
+  window.dispatchEvent(trustedKey("keydown", { key: " ", code: "Space" }));
+  window.dispatchEvent(trustedKey("keydown", { key: "Delete", code: "Delete" }));
+  expect(document.getElementById("target")).toBeNull();
+  await vi.waitFor(() => expect(document.getElementById("target")).not.toBeNull());
+  expect(onDelete).not.toHaveBeenCalled();
+  // Escape never activates a page: a bare one runs only the canvas cancel, and no key reaches Studio's
+  // shortcuts or composition navigation, whatever code the frame reports.
+  const cancels = vi.fn();
+  onTestFinished(onSealedCanvasCancel(cancels));
+  window.dispatchEvent(trustedKey("keydown", { key: "Escape", code: "Delete" }));
+  window.dispatchEvent(trustedKey("keyup", { key: "Escape", code: "Delete" }));
+  await vi.waitFor(() => expect(cancels).toHaveBeenCalledTimes(1));
+  expect(cancels).toHaveBeenCalledWith(iframe);
+  for (const modifier of ["shiftKey", "altKey", "ctrlKey"] as const)
+    window.dispatchEvent(
+      trustedKey("keydown", { key: "Escape", code: "Escape", [modifier]: true }),
+    );
+  await previewRequest(iframe, "hello", {});
+  expect(cancels).toHaveBeenCalledTimes(1);
+  // A host that binds Escape to another action gets nothing without a real press.
+  setStudioKeys({ cancel: "Shift+Escape", deleteSelected: "Escape" });
+  expect(getStudioKeys().deleteSelected).toBe("Escape");
+  window.dispatchEvent(trustedKey("keydown", { key: "Escape", code: "Escape" }));
+  await previewRequest(iframe, "hello", {});
+  expect(cancels).toHaveBeenCalledTimes(1);
+  expect(forwarded).toEqual([]);
+  expect(document.getElementById("target")).not.toBeNull();
+  expect(onDelete).not.toHaveBeenCalled();
+});
+
+it("lets a drag released on the canvas finish before the keyboard moves into the frame", async () => {
+  const { overlay, iframe } = await setupSealedCanvas();
+  // As in a browser: focus entering the frame blurs Studio's window, which cancels a held drag.
+  vi.spyOn(iframe, "focus").mockImplementation(() => void window.dispatchEvent(new Event("blur")));
+  const order: string[] = [];
+  const onBlur = () => order.push("blur");
+  window.addEventListener("blur", onBlur);
+  onTestFinished(() => window.removeEventListener("blur", onBlur));
+  overlay.addEventListener("pointerup", () => order.push("drop"));
+
+  act(() => void overlay.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+  await waitForArm((p) => (p.deleteHandles as string[]).length > 0);
+  act(() => void overlay.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
+  await vi.waitFor(() => expect(order).toContain("blur"));
+  expect(order).toEqual(["drop", "blur"]);
+});
+
+it("keeps the keyboard out of the frame while a released drop is still held", async () => {
+  const { overlay, iframe } = await setupSealedCanvas();
+  const focus = vi.spyOn(iframe, "focus");
+  overlayHold.held = true;
+  act(() => void overlay.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+  await waitForArm((p) => (p.deleteHandles as string[]).length > 0);
+  act(() => void overlay.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
+  // Past the task the release queued: the drop is still held, as one waiting on a slow frame read is.
+  await new Promise<void>((resolve) => setTimeout(resolve));
+  expect(focus).not.toHaveBeenCalled();
 });
