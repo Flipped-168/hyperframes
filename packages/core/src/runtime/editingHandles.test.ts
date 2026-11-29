@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectFrom, installMarkedEditingAgent } from "./editingAgent.test-helpers";
+import { installMarkedEditingAgent } from "./editingAgent.test-helpers";
 import { trackedHandleCount } from "./editingHandles";
 import {
   EDITING_ELEMENT_HANDLE,
@@ -11,6 +11,8 @@ import {
   type EditingElementHit,
 } from "./editingPort";
 
+const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
+
 type Reply<T> = { ok: boolean; result?: { elements: T[] }; error?: { code: string } };
 
 describe("element handles over the editing port", () => {
@@ -21,7 +23,7 @@ describe("element handles over the editing port", () => {
   const ask = <T>(kind: string, params: unknown): Promise<Reply<T>> =>
     new Promise((resolve) => {
       port.onmessage = (event) => resolve(event.data);
-      port.postMessage({ v: 2, id: ++lastId, kind, params });
+      port.postMessage({ v: 1, id: ++lastId, kind, params });
     });
   const describeHandles = async (handles: string[]) =>
     (await ask<EditingElementDescription | null>("describe", { handles })).result!.elements;
@@ -42,8 +44,11 @@ describe("element handles over the editing port", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const parent = iframe.contentWindow!;
+    const handoff = vi.fn();
+    parent.postMessage = handoff as unknown as Window["postMessage"];
     agent = installMarkedEditingAgent(parent);
-    port = connectFrom(parent);
+    window.dispatchEvent(new MessageEvent("message", { source: parent, data: CONNECT }));
+    port = (handoff.mock.calls[0]![2] as MessagePort[])[0]!;
   });
   afterEach(() => {
     agent.dispose();
@@ -89,11 +94,23 @@ describe("element handles over the editing port", () => {
       rect: { x: 0, y: 0, width: 0, height: 0 },
       truncated: false,
       textMarkup: true,
+      layout: { width: 0, height: 0 },
     });
     expect(root).toMatchObject({ tag: "div", selector: '[data-composition-id="card__hf1"]' });
     expect(root!.textMarkup).toBe(false);
     expect(root!.matchesBefore).toBeNull();
     expect(JSON.parse(JSON.stringify(described))).toEqual(described);
+  });
+
+  // fails without the fix: a selection got no size of the element, so a sealed crop drew after an open one.
+  it("describes an element's layout box, as a gesture start measures it", async () => {
+    document.body.innerHTML = `<div id="card" style="transform: scale(2)"></div>`;
+    const card = document.getElementById("card")!;
+    Object.defineProperties(card, {
+      offsetWidth: { configurable: true, value: 200 },
+      offsetHeight: { configurable: true, value: 100 },
+    });
+    expect((await describeOne(card)).layout).toEqual({ width: 200, height: 100 });
   });
 
   it("names an element by its rendered text, never its script or style source", async () => {
