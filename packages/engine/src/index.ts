@@ -164,6 +164,7 @@ export {
   type StaticVerificationOutcome,
   VfxFailureError,
   ImageMissingFromFrameError,
+  PageNotReadyError,
   waitForImagesReady,
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
@@ -174,6 +175,7 @@ export {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
