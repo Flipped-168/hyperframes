@@ -1,8 +1,11 @@
 // One effect on the person's seconds: its template with the clip in its footage slots, the canvas and every whole-film
 // layer set to the clip's size and length, the values written where the template reads them (window.__EFFECT_PARAMS),
 // the text slots filled, and the sound clips placed. No I/O: what a page is given can be read and tested as text.
+import { PAGE_LEFT, pageLeft, pageTexts, pageWordsSet } from "./pageText.js";
 import { g, isObject, type Json, type JsonObject, objectOf, round } from "./json.js";
 import { composeSeconds, type Effect, leftoverText, pyDumps } from "./library.js";
+import { inFrames } from "./frames.js";
+import { lastsWithin } from "./grid.js";
 import * as sounds from "./sounds.js";
 import {
   CLIP_AUDIO_TAG,
@@ -66,6 +69,46 @@ function withoutClipAudio(page: string, path: string): string {
   return out.join("") + page.slice(at);
 }
 
+const CUSTOM_PROPERTY = /^--[\w-]+$/;
+const PLAIN_CSS_VALUE = /^[^;{}<>\\\n]+$/;
+const STYLE_COMMENT = /(\/\*[\s\S]*?\*\/)/;
+
+const count = (text: string, char: string) => text.split(char).length - 1;
+const closed = (value: string) =>
+  count(value, "(") === count(value, ")") &&
+  count(value, '"') % 2 === 0 &&
+  count(value, "'") % 2 === 0;
+
+function declaredAs(css: string, name: string, value: string): string {
+  const declaration = new RegExp(
+    `(?<![\\w-])(${escapeRe(name)}\\s*:)(?:"[^"\\n]*"|'[^'\\n]*'|[^;{}"'])*?(?=\\s*(?:;|}|$))`,
+    "g",
+  );
+  return css
+    .split(STYLE_COMMENT)
+    .map((part, k) =>
+      k % 2 ? part : part.replace(declaration, (_whole, at: string) => `${at}${value}`),
+    )
+    .join("");
+}
+
+function propertiesSet(page: string, params: JsonObject): string {
+  const set = Object.entries(params).filter(
+    (pair): pair is [string, string] =>
+      CUSTOM_PROPERTY.test(pair[0]) &&
+      typeof pair[1] === "string" &&
+      PLAIN_CSS_VALUE.test(pair[1]) &&
+      !pair[1].includes("/*") &&
+      closed(pair[1]),
+  );
+  if (!set.length) return page;
+  return page.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
+    (_, open: string, css: string, close: string) =>
+      open + set.reduce((text, [name, value]) => declaredAs(text, name, value), css) + close,
+  );
+}
+
 function filledText(page: string, shown: Map<string, string>): string {
   const out: string[] = [];
   let at = 0;
@@ -116,7 +159,7 @@ export function compose(
       `${effect.name} puts things behind the person, so it needs them cut out of these seconds.`,
     );
   const { min, max } = composeSeconds(effect);
-  if (!(min <= clip.seconds && clip.seconds <= max + 1e-6))
+  if (!lastsWithin(clip.seconds, min, max))
     throw new ComposeError(
       `${effect.name} runs on ${g(min)} to ${g(max)} s; this is ${g(clip.seconds)} s.`,
     );
@@ -137,7 +180,7 @@ export function compose(
     },
   };
   const values: JsonObject = {
-    ...params,
+    ...inFrames(effect, params),
     footage,
     source: { in_s: clip.sourceIn, out_s: out },
   };
@@ -214,11 +257,17 @@ export function compose(
       .filter(([key]) => inPage.has(key))
       .map(([key, text]) => [key, escapeHtml(text)]),
   );
-  page = filledText(page, shown);
+  for (const key of inPage.keys()) if (params[key] === null && !shown.has(key)) shown.set(key, "");
+  page = pageWordsSet(filledText(propertiesSet(page, params), shown), effect.template, {
+    ...slots,
+    ...params,
+  });
   const declared = objectOf(effect.meta.params);
+  const pageKeys = new Set(pageTexts(effect.template).map((one) => one.key));
   for (const key of Object.keys(slots))
     if (
       !inPage.has(key) &&
+      !pageKeys.has(key) &&
       !(key in declared) &&
       !new RegExp(`\\b${escapeRe(key)}\\s*:`).test(effect.template)
     )
@@ -236,6 +285,11 @@ export function compose(
   if (kept.length)
     notes.push(
       `still the original film's own words, unless the effect does not show them: ${kept.join(", ")}. Set each to this video's words, or turn it off (null), and apply again.`,
+    );
+  const left = pageLeft(effect.template, { ...slots, ...params });
+  if (left.length)
+    notes.push(
+      `${PAGE_LEFT}${left.map((one) => `${one.key} ("${one.text.slice(0, 60)}")`).join(", ")}. Set each in slots to this video's words, or turn it off (null), and apply again.`,
     );
   return { html: page, params: values, notes };
 }

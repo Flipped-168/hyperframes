@@ -4,7 +4,9 @@ import { Refused } from "./refused.js";
 import { compose, ComposeError } from "./compose.js";
 import { isObject, type Json, type JsonObject, listOf, numberText } from "./json.js";
 import { type Effect, holds, reads } from "./library.js";
-import { mixed, onGrid, type Placed, planWrong } from "./plan.js";
+import { PAGE_LEFT } from "./pageText.js";
+import { lastsWithin, onGrid } from "./grid.js";
+import { mixed, type Placed, planWrong } from "./plan.js";
 import { noFingers } from "./said.js";
 import { captionPicks, styleWrong, wordsIn } from "./preset.js";
 import { SoundError } from "./sounds.js";
@@ -45,6 +47,21 @@ export function chosenRows(
   });
 }
 
+/** A span of the effect's length as it is, else held to it from its start, or back from its end where the clip ends first. */
+function heldToLength(
+  effect: Effect,
+  from: number,
+  to: number,
+  seconds: number,
+): [number, number] | null {
+  if (lastsWithin(to - from, effect.min, effect.max)) return [from, to];
+  const length = Math.min(Math.max(to - from, effect.min), effect.max);
+  const end = onGrid(from + length);
+  if (end <= seconds + 0.05) return [from, end];
+  const start = onGrid(to - length);
+  return start >= 0 ? [start, to] : null;
+}
+
 // fallow-ignore-next-line complexity
 export async function placements(given: Json, work: Work, whole = false): Promise<Checked> {
   const clip = await work.clip();
@@ -63,10 +80,12 @@ export async function placements(given: Json, work: Work, whole = false): Promis
       wrong.push(`${JSON.stringify(one.effect ?? null)} is not one of the effects to choose from`);
       continue;
     }
-    const [from, to] = [onGrid(Number(one.start)), onGrid(Number(one.end))];
+    let [from, to] = [onGrid(Number(one.start)), onGrid(Number(one.end))];
+    const held = heldToLength(effect, from, to, clip.seconds);
     if (!(from >= 0 && from < to && to <= clip.seconds + 0.05))
       wrong.push(`${effect.id}: ${from} to ${to} s is outside the clip (0 to ${clip.seconds} s)`);
-    else if (to - from < effect.min - 1e-3 || to - from > effect.max + 1e-3)
+    else if (held) [from, to] = held;
+    else
       wrong.push(
         `${effect.id} runs on ${effect.min} to ${effect.max} s; ${from} to ${to} s is ${numberText(to - from)} s`,
       );
@@ -107,7 +126,10 @@ export async function placements(given: Json, work: Work, whole = false): Promis
     wrong.push(
       ...(preset
         ? styleWrong(preset, made, captionPicks(plan), words, clip.seconds)
-        : [...mixed(made, clip.seconds), ...planWrong(plan, await work.styles(), made, words)]),
+        : [
+            ...mixed(made, clip.seconds),
+            ...planWrong(plan, await work.styles(), made, words, work.brand !== null),
+          ]),
     );
   if (wrong.length) throw new Refused(`Nothing was written: ${wrong.join("; ")}.`);
   return { given: plan, made: made.map((each) => ({ ...each, id: idOf(each.start) })) };
@@ -164,7 +186,9 @@ export function check(p: Placed, clip: Clip): string[] {
     );
     return [
       ...emptied,
-      ...told(effect, made.notes).filter((n) => n.startsWith(LEFT) || n.startsWith("slot ")),
+      ...told(effect, made.notes).filter(
+        (n) => n.startsWith(LEFT) || n.startsWith(PAGE_LEFT) || n.startsWith("slot "),
+      ),
     ];
   } catch (err) {
     if (err instanceof ComposeError || err instanceof SoundError) return [err.message];

@@ -790,8 +790,8 @@ export async function voiceFor(
 const VOICES_FIX =
   "run `npx hyperframes media-use voices` for the voice ids this account can use, or pass a language: --voice English";
 
-/** A language `--voice` (English, zh-CN) picks HeyGen's first public voice in it, kept per account, type and language
- *  in a project; anything else is a voice id looked up before any paid call, and refused, never swapped, if unknown. */
+/** A language `--voice` (English, zh-CN) picks HeyGen's first public voice in it, kept per account, type, language
+ *  and project outside the project; anything else is a voice id looked up first, and refused, never swapped, if unknown. */
 export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Promise<PickedVoice> {
   if (!r.voice) {
     const listed = (await publicVoices("English", 6))
@@ -820,9 +820,14 @@ export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Pro
     );
   const project = projectOf(dirname(resolve(r.out)));
   const request = idempotencyKey("voice-pick", [r.type, language.toLowerCase(), scope]);
-  const picked = `the first public ${language} voice HeyGen listed, kept for --voice ${language} in this project; pass --voice <voice id> to choose another`;
+  const another = "pass --voice <voice id> to choose another";
   const kept = keptVoice(project, request);
-  if (kept) return { ...kept, picked };
+  if (kept)
+    return {
+      ...kept,
+      picked: `the voice this account picked earlier for --voice ${language} in this project, kept in its own config folder; ${another}`,
+    };
+  const picked = `the first public ${language} voice HeyGen listed, kept for --voice ${language} in this project; ${another}`;
   const [voice] = await publicVoices(language, 1);
   const named = voice?.language?.toLowerCase() === language.toLowerCase();
   if (!voice || (!named && voice.language?.toLowerCase() === "multilingual"))
@@ -896,6 +901,7 @@ export interface Generated {
   /** What was changed or looks wrong in the result: a crop to the requested aspect, text that may have come back. */
   notes?: string[];
   charged_credits?: number;
+  ms?: { upload: number; heygen: number; download: number };
 }
 
 // fallow-ignore-next-line complexity
@@ -918,7 +924,9 @@ export async function generate(
   const work = mkdtempSync(join(tmpdir(), "hf-generate-"));
   try {
     const sources = assetsOf(r);
+    const began = Date.now();
     const ids = await uploaded(sources);
+    const sentAt = Date.now();
     const pictures = await shrunk(picturesOf(route, r), work);
     const local = inline(work, pictures, r.masks);
     const body = route.body(r, (path, kind) =>
@@ -939,6 +947,7 @@ export async function generate(
     }).catch((err: unknown) => {
       throw avatar6Refusal(r, err) ?? err;
     });
+    const doneAt = Date.now();
     const url = urlOf(job, route.urls);
     if (!url)
       throw new Fix(
@@ -952,6 +961,7 @@ export async function generate(
         "run the same command again; it re-reads the job",
       );
     replaceFileAtomically(out, Buffer.from(await res.arrayBuffer()));
+    const ms = { upload: sentAt - began, heygen: doneAt - sentAt, download: Date.now() - doneAt };
     const charged = chargedCredits(job);
     const notes: string[] = [];
     if (route.ledger === "video")
@@ -1027,6 +1037,7 @@ export async function generate(
       type: r.type,
       job: job.id,
       route: route.path,
+      ms,
       ...(ledger ? { ledger } : {}),
       ...(cuts !== undefined ? { cuts_inside: cuts } : {}),
       ...(notes.length ? { notes } : {}),
