@@ -211,6 +211,7 @@ import {
   startRenderEtaGuard,
 } from "./render/renderEtaGuard.js";
 import { checkPageNeverReady } from "./render/pageNeverReady.js";
+import { liftWrappedRenderErrorCode } from "./safeRenderErrorCode.js";
 import { resolveSegmentFrames } from "./render/segmentPlan.js";
 import { extractAllDeferredFrames } from "./render/deferredVideoFrames.js";
 import { measureLocalShownBoxes, oversizedVideos } from "./render/videoShownBoxes.js";
@@ -894,8 +895,8 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
 export class RenderQualityError extends Error {
-  /** Set only when the composition's own script threw: rendering it again fails the same way. */
-  readonly code?: "COMPOSITION_SCRIPT_FAILED";
+  /** Set only when rendering it again fails the same way: its own script threw, or every warning says so. */
+  readonly code?: "COMPOSITION_SCRIPT_FAILED" | "RENDER_BLOCKED";
 
   constructor(readonly warnings: readonly RenderWarning[]) {
     super(
@@ -908,6 +909,8 @@ export class RenderQualityError extends Error {
     const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
     if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
       this.code = "COMPOSITION_SCRIPT_FAILED";
+    } else if (warnings.length > 0 && warnings.every((w) => w.details?.retryable === false)) {
+      this.code = "RENDER_BLOCKED";
     }
   }
 }
@@ -6170,7 +6173,7 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
-    const { audioOutputPath, deliverySourcePath, hasAudio } = await mixedAudio();
+    const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
         observability,
@@ -6181,6 +6184,7 @@ async function executeRenderPipeline(input: {
             job,
             videoOnlyPath,
             audioOutputPath,
+            audioPeakVerified,
             audioPcmPath: deliverySourcePath,
             outputPath: stagedOutputPath,
             hasAudio,
@@ -6328,9 +6332,11 @@ async function executeRenderPipeline(input: {
     });
     const escapedRejection =
       executionSignal.reason instanceof EscapedRejectionError ? executionSignal.reason : undefined;
-    const error = surfaceScriptFailure(
-      tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
-      job,
+    const error = liftWrappedRenderErrorCode(
+      surfaceScriptFailure(
+        tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
+        job,
+      ),
     );
     if (
       !tooSlowError &&
