@@ -21,7 +21,7 @@ import {
   facesIn,
   looksOf,
 } from "./captions.js";
-import { type Clip, clipReadArgs, cutOf, exec, ownStills, span } from "./clip.js";
+import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
 import { compose } from "./compose.js";
 import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
@@ -64,7 +64,7 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 /** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
 async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
   const file = work.file(`stand-in-${span(p)}.webm`);
-  if (existsSync(file)) return file;
+  if (await keptCutout(file)) return file;
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
       ...["-v", "error", "-y", "-f", "lavfi"],
@@ -94,7 +94,7 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
     await copyOver(
-      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
+      (await keptCutout(cutoutAt(work, p))) ? cutoutAt(work, p) : await standIn(work, p, clip),
       join(at, MATTE),
     );
   if (work.brand) await brandFilesIn(at, p.params, work.brand);
@@ -479,6 +479,28 @@ export async function layLive(given: Live[], all: Placed[], work: Work): Promise
   return captions.count;
 }
 
+function canvasOf(page: string): { width: number; height: number } | null {
+  const root = /<[a-z]+\b[^>]*\sdata-composition-id="[^"]*"[^>]*>/i.exec(page)?.[0] ?? "";
+  const width = Number(/\sdata-width="([\d.]+)"/.exec(root)?.[1]);
+  const height = Number(/\sdata-height="([\d.]+)"/.exec(root)?.[1]);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+export function onCanvas(
+  rows: string[],
+  clip: { width: number; height: number },
+  page: string,
+): string[] {
+  const canvas = canvasOf(page);
+  if (!canvas || (canvas.width === clip.width && canvas.height === clip.height)) return rows;
+  const scale = Math.max(canvas.width / clip.width, canvas.height / clip.height);
+  return [
+    `      <div id="auto-canvas" style="position: absolute; left: 50%; top: 50%; width: ${clip.width}px; height: ${clip.height}px; transform: translate(-50%, -50%) scale(${String(round(scale, 4))}); transform-origin: 50% 50%">`,
+    ...rows,
+    "      </div>",
+  ];
+}
+
 /** Rows over the clip in index.html, and the fade each effect leaves with, in the place of what was there. */
 async function laidRows(
   rows: string[],
@@ -490,7 +512,7 @@ async function laidRows(
   page = page.replace(new RegExp(`\\s*${OPEN}[\\s\\S]*?${CLOSE}`), "");
   page = page.replace(new RegExp(`^.*${TWEENS.replaceAll("*", "\\*")}.*\\n`, "gm"), "");
   const at = page.indexOf("</video>", page.indexOf(clip.tag)) + "</video>".length;
-  page = `${page.slice(0, at)}\n      ${OPEN}\n${rows.join("\n")}\n      ${CLOSE}${page.slice(at)}`;
+  page = `${page.slice(0, at)}\n      ${OPEN}\n${onCanvas(rows, clip, page).join("\n")}\n      ${CLOSE}${page.slice(at)}`;
   // What an effect still shows at its last moment fades into the clip under it.
   const fades = made
     .map(
