@@ -23,7 +23,7 @@ import {
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
-import { copyOver, freshFolder, isOwnFile, makeFile } from "./output.js";
+import { copyOver, folderIn, freshFolder, isOwnFile, makeFile } from "./output.js";
 import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
@@ -250,8 +250,8 @@ async function framed(key: string, file: string, make: () => Promise<void>): Pro
   const kept = join(frameCache, `${key}.jpg`);
   if (isOwnFile(kept)) return copyOver(kept, file);
   await make();
-  await mkdir(frameCache, { recursive: true });
-  await copyFile(file, kept);
+  folderIn(dirname(frameCache), frameCache);
+  await makeFile(kept, (fresh) => copyFile(file, fresh));
 }
 
 export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Promise<T> {
@@ -259,8 +259,8 @@ export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Pro
   const kept = join(frameCache, `${keyOf(parts)}.json`);
   if (isOwnFile(kept)) return JSON.parse(await readFile(kept, "utf8")) as T;
   const made = await make();
-  await mkdir(frameCache, { recursive: true });
-  await writeFile(kept, JSON.stringify(made));
+  folderIn(dirname(frameCache), frameCache);
+  await makeFile(kept, (fresh) => writeFile(fresh, JSON.stringify(made)));
   return made;
 }
 
@@ -525,7 +525,7 @@ let hardware = process.platform === "darwin";
 
 const SENT_TAIL = 0.5;
 
-/** `start` to a little past `end` at 720 px short side for HeyGen's cut-out; its first frame is `start`, so no trim. */
+/** `start` to a little past `end` at 720 px short side, on cutOf's 30 fps grid: cut-out frame n is footage frame n. */
 export async function storedCut(
   p: { start: number; end: number },
   clip: Clip,
@@ -537,7 +537,7 @@ export async function storedCut(
         ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start, 3))],
         ...["-t", String(round(p.end + SENT_TAIL - p.start, 3))],
         ...[...clipReadArgs("ffmpeg", clip.path), "-i", clip.path],
-        ...["-map", "0:v:0", "-vf", SENT_SIZE, ...(codec ?? [])],
+        ...["-map", "0:v:0", "-vf", SENT_SIZE, "-r", String(FPS), ...(codec ?? [])],
         ...["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", part],
       ]),
     );
@@ -565,19 +565,21 @@ const SENT_SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "
 let sentHardware = process.platform === "darwin";
 
 /** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
-export const cutPart = (
-  file: string,
-  fileStart: number,
-  start: number,
-  end: number,
-  into: string,
-) =>
+const cutPartTo = (file: string, fileStart: number, start: number, end: number, into: string) =>
   exec("ffmpeg", [
     ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
     ...["-ss", String(round(start - fileStart, 3)), ...webmInput(file)],
     ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
     ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
   ]);
+
+export const cutPart = (
+  file: string,
+  fileStart: number,
+  start: number,
+  end: number,
+  into: string,
+) => makeFile(into, (fresh) => cutPartTo(file, fileStart, start, end, fresh));
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {
