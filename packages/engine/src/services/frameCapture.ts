@@ -48,6 +48,7 @@ import {
   sessionFailure,
   watchPageResponsive,
 } from "./pageResponsiveness.js";
+import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -164,6 +165,7 @@ import type { CompositionLengthSource } from "@hyperframes/core/runtime/composit
 import { assertVariablesMatchPage } from "./variablesCheck.js";
 import { logRenderTrace } from "../utils/renderTrace.js";
 import { describeLateImage, type RawResourceTiming } from "./lateImageTiming.js";
+import { isCompositionScriptStartupError } from "./captureFailure.js";
 export { isMemoryExhaustionError, isTransientBrowserError } from "./captureFailure.js";
 
 export type { CaptureOptions, CaptureResult, CaptureBufferResult, CapturePerfSummary };
@@ -182,11 +184,11 @@ export type BeforeCaptureHook = ((
 
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
 type CaptureStep =
+  | "preparing the frame"
   | "seeking the timeline"
   | "decoding CSS background images"
   | "injecting video frames"
-  | "waiting for page seek handlers"
-  | "loading color-grading LUTs"
+  | "waiting for page seek handlers and LUTs"
   | "compositing the page"
   | "capturing the frame"
   | "waiting for a late image";
@@ -427,6 +429,7 @@ export interface CaptureSession {
   pageUnresponsive?: PageScriptBusyError;
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
+  settlePageResponsiveness?: () => Promise<void>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1940,6 +1943,7 @@ async function constructCaptureSession(
   });
   session.stopResponsivenessWatch = watch.stop;
   session.pageSilence = watch.silence;
+  session.settlePageResponsiveness = watch.settle;
   return session;
 }
 
@@ -2138,17 +2142,25 @@ function buildReadyRejectionExpr(message: string): string {
   })()`;
 }
 
+function startupRuntimeError(message: string): Error {
+  const error = new Error(message);
+  if (isCompositionScriptStartupError(message)) {
+    Object.assign(error, { code: "COMPOSITION_SCRIPT_FAILED" });
+  }
+  return error;
+}
+
 async function startupError(page: Page, message: string): Promise<Error> {
   try {
     const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
-    if (typeof pendingAtRejection !== "number") return new Error(message);
+    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message);
     const diag = await evaluateHfDiagnostic(page);
     return new CompositionSetupError(
       message,
       pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
     );
   } catch {
-    return new Error(message);
+    return startupRuntimeError(message);
   }
 }
 
@@ -3767,6 +3779,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
     await armStaticDedup(session, session.page, logInitPhase);
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(session.page));
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3931,6 +3944,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
   await armStaticDedup(session, session.page, logInitPhase);
+  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
@@ -3971,12 +3985,16 @@ async function captureFrameErrorDiagnostics(
     const diagnosticsDir = join(session.outputDir, "diagnostics");
     if (!existsSync(diagnosticsDir)) mkdirSync(diagnosticsDir, { recursive: true });
     const base = join(diagnosticsDir, `frame-error-${frameIndex}`);
-    const pageScreenshotCanResolve = session.launchCaptureMode !== "beginframe";
+    // Skip page IPC on an unresponsive or protocol-timed-out page so diagnostics never hang a second timeout.
+    const pageCanAnswer = !session.pageUnresponsive && !isProtocolTimeoutError(error);
+    const pageScreenshotCanResolve = pageCanAnswer && session.launchCaptureMode !== "beginframe";
     if (pageScreenshotCanResolve) {
       await session.page.screenshot({ path: `${base}.png`, type: "png", fullPage: true });
     }
-    const html = await session.page.content();
-    writeFileSync(`${base}.html`, html, "utf-8");
+    if (pageCanAnswer) {
+      const html = await session.page.content();
+      writeFileSync(`${base}.html`, html, "utf-8");
+    }
     writeFileSync(
       `${base}.json`,
       JSON.stringify(
@@ -3998,18 +4016,54 @@ async function captureFrameErrorDiagnostics(
   }
 }
 
-/**
- * Internal helper: seek timeline and inject video frames.
- * Shared by captureFrame (disk) and captureFrameToBuffer (buffer).
- * Returns timing breakdown for perf tracking.
- */
+/** Wait for pending page seek handlers and active color-grading LUTs in one round trip. */
 export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
   await page.evaluate(async () => {
-    const waitForCompletion = (
-      window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> }
-    ).__hfWaitForSeekCompletion;
-    await waitForCompletion?.();
+    const win = window as Window & {
+      __hfWaitForSeekCompletion?: () => Promise<void>;
+      __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
+    };
+    await win.__hfWaitForSeekCompletion?.();
+    await win.__hf?.colorGrading?.waitForActiveLuts?.();
   });
+}
+
+async function seekAndDecodeBackgrounds(
+  page: Page,
+  time: number,
+  seekOptions: HfSeekOptions | undefined,
+  includeCompletionAndLuts: boolean,
+): Promise<{ hasPendingComposite: boolean; lateBackgrounds: string[] | null }> {
+  const result = await page.evaluate(
+    async (t: number, opts: HfSeekOptions | undefined, waitAll: boolean) => {
+      const w = window as Window & {
+        __hf_page_composite_pending?: boolean;
+        __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          seek?: (time: number, options?: HfSeekOptions) => void;
+          colorGrading?: { waitForActiveLuts?: () => Promise<number> };
+        };
+      };
+      if (w.__hf && typeof w.__hf.seek === "function") {
+        w.__hf.seek(t, opts);
+      }
+      const hasPendingComposite = !!w.__hf_page_composite_pending;
+      const lateBackgrounds =
+        typeof w.__hfDecodeDynamicCssBackgroundImages === "function"
+          ? await w.__hfDecodeDynamicCssBackgroundImages()
+          : null;
+      if (waitAll && lateBackgrounds !== null) {
+        await w.__hfWaitForSeekCompletion?.();
+        await w.__hf?.colorGrading?.waitForActiveLuts?.();
+      }
+      return { hasPendingComposite, lateBackgrounds };
+    },
+    time,
+    seekOptions,
+    includeCompletionAndLuts,
+  );
+  return result ?? { hasPendingComposite: false, lateBackgrounds: null };
 }
 
 /**
@@ -4062,13 +4116,35 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
-  session.captureStep = "seeking the timeline";
-  const hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
-  await waitForShownLateImages(session, frameIndex);
+  const hasLateImages = Boolean(session.lateImages?.size);
+  let hasPendingComposite: boolean;
+  let completedInSeek = false;
+  if (!hasLateImages) {
+    const includeCompletionAndLuts = !session.onBeforeCapture;
+    session.captureStep = includeCompletionAndLuts ? "preparing the frame" : "seeking the timeline";
+    const seekResult = await seekAndDecodeBackgrounds(
+      page,
+      quantizedTime,
+      seekOptions,
+      includeCompletionAndLuts,
+    );
+    hasPendingComposite = seekResult.hasPendingComposite;
+    completedInSeek = includeCompletionAndLuts && seekResult.lateBackgrounds !== null;
+    if (seekResult.lateBackgrounds !== null) {
+      recordBackgroundDecodeTimeouts(session, seekResult.lateBackgrounds);
+    } else {
+      session.captureStep = "decoding CSS background images";
+      recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    }
+  } else {
+    session.captureStep = "seeking the timeline";
+    hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
+    await waitForShownLateImages(session, frameIndex);
 
-  session.captureStep = "decoding CSS background images";
-  // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
-  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    session.captureStep = "decoding CSS background images";
+    // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  }
 
   const seekMs = Date.now() - seekStart;
 
@@ -4080,17 +4156,10 @@ async function prepareFrameForCapture(
     session.captureStep = "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
-  session.captureStep = "waiting for page seek handlers";
-  await waitForPendingSeekCompletion(page);
-  session.captureStep = "loading color-grading LUTs";
-  await page.evaluate(async () => {
-    const runtime = (
-      window as Window & {
-        __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
-      }
-    ).__hf?.colorGrading;
-    await runtime?.waitForActiveLuts?.();
-  });
+  if (!completedInSeek) {
+    session.captureStep = "waiting for page seek handlers and LUTs";
+    await waitForPendingSeekCompletion(page);
+  }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
 
   // Page-side compositing three-phase protocol:
@@ -6059,15 +6128,16 @@ async function captureFrameCore(
 
     return { buffer, quantizedTime, captureTimeMs };
   } catch (captureError) {
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -6253,14 +6323,16 @@ export async function captureFrameToBufferPipelined(
     // Bounded: a recoverable error aborts the whole attempt, so this fires at
     // most once per attempt. captureFrameErrorDiagnostics self-catches, so a
     // dead page cannot mask the structural error the producer retries on.
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
+    if (session.pageUnresponsive) throw failure;
     // The viewport can contain the last injected bitmap, not the sought frame.
     if (isRecoverableDrawElementError(captureError)) {
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
@@ -6269,7 +6341,7 @@ export async function captureFrameToBufferPipelined(
         : "No cached paint record";
       throw new DrawElementCaptureError(frameIndex, reason, captureError);
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -6584,6 +6656,7 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.browserReleased = true;
   }
   session.isInitialized = false;
+  session.onBeforeCapture = null;
 }
 
 export async function prepareCaptureSessionForReuse(
