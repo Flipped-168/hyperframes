@@ -232,8 +232,8 @@ export { useElementPicker } from "./hooks/useElementPicker";
 export type { PickedElement } from "./hooks/useElementPicker";
 
 // Utilities
-export { resolveSourceFile, applyPatch } from "./utils/sourcePatcher";
-export type { PatchOperation } from "./utils/sourcePatcher";
+export { resolveSourceFile, applyPatch, applyPatchByTarget } from "./utils/sourcePatcher";
+export type { PatchOperation, PatchTarget } from "./utils/sourcePatcher";
 export { parseStyleString, mergeStyleIntoTag, findElementBlock } from "./utils/htmlEditor";
 
 // Timeline editing: Studio's own hand-edit path, undo/redo, the
@@ -248,7 +248,7 @@ export type {
 } from "./hooks/useTimelineEditingTypes";
 export type { RecordEditInput } from "./utils/studioFileHistory";
 // Only openTrackedStudioEdit starts older debounced saves. Neither opener waits.
-// Before ordered edits or undo/redo, await a clean result from flushStudioPendingEdits.
+// Before ordered edits, await a clean flushStudioPendingEdits; before undo/redo, one with onlyCurrent.
 export {
   flushStudioPendingEdits,
   inStudioEdit,
