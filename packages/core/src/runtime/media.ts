@@ -30,7 +30,7 @@ import { clampAudioGain, clipGain, gainTimesLane } from "../audioGain.js";
 import { isSilencedByHidden } from "../audioGroups.js";
 import { findInjectedRenderFrame } from "./renderFrameSibling.js";
 import { ownsPausedVideoTime } from "./pausedVideoFrames";
-import { isRenderFrameVideo } from "./preloadMedia.js";
+import { isRenderFrameVideo, waitsForHidingToPaint } from "./preloadMedia.js";
 import { registerSeekCompletion } from "./adapters/seek-dispatch.js";
 import { cutToHostSlots, type HostSlot, wrapLoopedSourceTime } from "../mediaTiming.js";
 import {
@@ -324,10 +324,13 @@ const SKIP_REASON: Record<Stall, string> = {
   "never started": "the browser never started loading it",
 };
 
+export const failedToLoad = (el: HTMLMediaElement): boolean =>
+  el.error != null || el.networkState === MEDIA_NETWORK_NO_SOURCE;
+
 // Errored, sourceless, or stalled since first asked to play: it can't play, and re-issuing play()
 // every tick just floods rejections. Skip it until its state changes (src reload).
 export function isUnplayable(el: HTMLMediaElement): boolean {
-  if (el.error != null || el.networkState === MEDIA_NETWORK_NO_SOURCE) return true;
+  if (failedToLoad(el)) return true;
   const stall = stallSinceFirstAsk(el);
   if (!stall) return false;
   if (!warnedSkipped.has(el)) {
@@ -498,6 +501,7 @@ function prepareUpcomingMedia(
     dueIn > MEDIA_PRESEEK_SECONDS * rate ||
     !el.paused ||
     el.seeking ||
+    waitsForHidingToPaint(el) ||
     el.readyState < el.HAVE_METADATA ||
     findInjectedRenderFrame(el) ||
     ("__HF_EXPORT_RENDER_SEEK_CONFIG" in window && window.__HF_EXPORT_RENDER_SEEK_CONFIG)
