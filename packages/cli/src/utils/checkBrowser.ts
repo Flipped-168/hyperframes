@@ -49,7 +49,7 @@ import {
   type FramePixels,
 } from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
-import { NO_HELD_VIDEOS, holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
+import { NO_HELD_VIDEOS, holdCheckVideos, type HeldVideos } from "./checkHeldVideos.js";
 import {
   isRecord,
   numberValue,
@@ -488,7 +488,7 @@ async function heldVideosFor(
 ): Promise<HeldVideos & { copiesFirst: boolean | undefined }> {
   const held =
     resolveAutoProxy(projectDir, options.autoProxy) &&
-    (await holdUnplayableVideos(projectDir, html, getCompositionDuration, deadline?.progress));
+    (await holdCheckVideos(projectDir, html, getCompositionDuration, deadline?.progress));
   return held
     ? { ...held, copiesFirst: false }
     : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
@@ -610,15 +610,25 @@ export async function runBrowserCheck(
     drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
     const settled = !session.renderReadyTimedOut;
-    const driver = createPageDriver(
-      page,
-      clock,
-      sampleLog,
-      project.dir,
-      settled,
-      held,
-      replaySampler(page, server.url, held, launchSettleStart),
-    );
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled, held);
+    const finishPage = async (release: boolean) => {
+      drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
+      const readAlone = (starts: number[]) =>
+        readSceneStartsAlone(html, server.url, options, deadline, starts);
+      drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
+      helperSession?.stop();
+      const helper = await helperOpen?.catch(() => undefined);
+      const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
+      const broken = await abortedImagesStillBroken(page, merged);
+      if (release) await page.close();
+      return { merged, broken };
+    };
+    let finished: ReturnType<typeof finishPage> | undefined;
+    const replay = replaySampler(page, server.url, held, launchSettleStart);
+    driver.restoredFrame = async (time) => {
+      await (finished ??= finishPage(true));
+      return replay(time);
+    };
     const result = await runGrid(
       driver,
       options,
@@ -629,16 +639,9 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
-    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
-    const readAlone = (starts: number[]) =>
-      readSceneStartsAlone(html, server.url, options, deadline, starts);
-    drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
-    helperSession?.stop();
+    const { merged, broken } = await (finished ?? finishPage(false));
     for (const unread of held.unread())
-      drafts.push({ code: "video_frame_unread", severity: "warning", ...unread });
-    const helper = await helperOpen?.catch(() => undefined);
-    const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
-    const broken = await abortedImagesStillBroken(page, merged);
+      merged.push({ code: "video_frame_unread", severity: "warning", ...unread });
     const unreachable = await networkChangesStillFailing(merged, server.url);
     return {
       ...result,
@@ -1455,11 +1458,13 @@ export function createPageDriver(
   const framesDiffer = createFrameComparer();
   let at = 0;
   let missingFrame = false;
-  return failWhenPageDies(page, {
+  type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "framesDiffer">;
+  const sampling = failWhenPageDies<PageOperations>(page, {
     initialize: async (contrast) => {
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
       return injectAuditScripts(page, contrast);
     },
+    planPictures: (times) => held.planPictures?.(times),
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;
@@ -1503,9 +1508,7 @@ export function createPageDriver(
       return issues;
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
-    restoredFrame,
     captureFrame: (scope) => held.shoot(page, at, () => captureFrame(page, scope)),
-    framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
     readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
       if (visitUnseen) {
@@ -1555,6 +1558,11 @@ export function createPageDriver(
       return hasEdges(pixels) ? "content" : "plain";
     },
   });
+  return {
+    ...sampling,
+    restoredFrame,
+    framesDiffer: async (first, second) => framesDiffer(first, second),
+  };
 }
 
 function parseCraftFrame(raw: unknown, time: number): CraftFrame {

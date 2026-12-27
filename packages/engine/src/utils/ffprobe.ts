@@ -428,6 +428,8 @@ export interface AudioMetadata {
   /** Seconds after the file's media time 0 at which its last audio or video stream starts. */
   latestStreamLeadSeconds?: number;
   audioStreamLeadSeconds?: number;
+  hasTransportVideo?: boolean;
+  hasMatroskaVideo?: boolean;
   mediaTimeOffsetSeconds?: number;
   audioStreamCount?: number;
   /** PCM whose header byte rate is not sample rate x channels x sample size: a seek by it lands at the wrong time. */
@@ -915,6 +917,49 @@ async function hasCompletePngStructure(filePath: string, signal?: AbortSignal): 
   }
 }
 
+// The stream list belongs to the cached probe output, so replacing a file also retires its packet result.
+const audioPacketPresence = new WeakMap<FFProbeStream[], boolean>();
+
+async function hasReadableAudio(
+  filePath: string,
+  streams: FFProbeStream[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const index = decodableAudioStream(streams);
+  if (index === null) return false;
+  // An in-place URL can drop mid-read and yield an empty list even on a successful exit.
+  if (/^https?:\/\//i.test(filePath)) return true;
+  // Even an empty track can report a positive sample rate, duration and frame count.
+  const known = audioPacketPresence.get(streams);
+  if (known !== undefined) return known;
+  let packets: unknown;
+  try {
+    const stdout = await runFfprobe(
+      filePath,
+      [
+        "-select_streams",
+        `a:${index}`,
+        "-read_intervals",
+        "%+#1",
+        "-show_entries",
+        "packet=size",
+        "-of",
+        "json",
+      ],
+      signal,
+    );
+    packets = JSON.parse(stdout).packets;
+    if (!Array.isArray(packets)) return true;
+  } catch {
+    signal?.throwIfAborted();
+    // Only a confirmed empty list overrides the stream metadata. Leave uncertain reads uncached.
+    return true;
+  }
+  const present = packets.length > 0;
+  audioPacketPresence.set(streams, present);
+  return present;
+}
+
 /**
  * Probe stream capabilities without assuming the caller's element type.
  * File extensions and HTTP MIME are deliberately ignored: extensionless
@@ -940,7 +985,8 @@ export async function probeMediaProfile(
     ) {
       throw new StructurallyIncompletePngError("[FFmpeg] PNG input is structurally incomplete");
     }
-    const hasAudioStream = decodableAudioStream(output.streams) !== null;
+    const hasAudioStream = await hasReadableAudio(filePath, output.streams, options?.signal);
+    options?.signal?.throwIfAborted();
     return {
       hasVideoStream: videoStreams.length > 0,
       hasAudioStream,
@@ -1756,6 +1802,9 @@ async function probeAudioMetadata(
     }
   }
 
+  const hasVideo = output.streams.some(
+    (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
+  );
   return {
     durationSeconds,
     streamDurationSeconds: streamDuration && streamDuration > 0 ? streamDuration : undefined,
@@ -1765,6 +1814,8 @@ async function probeAudioMetadata(
     bitrate: output.format.bit_rate ? parseInt(output.format.bit_rate) : undefined,
     latestStreamLeadSeconds: latestStreamLeadSeconds(output),
     audioStreamLeadSeconds: streamLeadSeconds(output, audioStream),
+    hasTransportVideo: hasVideo && output.format.format_name === "mpegts",
+    hasMatroskaVideo: hasVideo && /\b(matroska|webm)\b/.test(output.format.format_name ?? ""),
     mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
     audioStreamCount: audioStreams.length,
     audioStream: audioStreamIndex,

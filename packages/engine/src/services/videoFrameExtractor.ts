@@ -129,6 +129,7 @@ export interface VideoElement {
   playbackRate?: RateSpec;
   loop: boolean;
   hasAudio: boolean;
+  volume?: number;
   hidden?: boolean;
   graded?: boolean;
 }
@@ -539,6 +540,7 @@ export interface VideoExtractionFailureGroupDetails {
   host?: string;
   statusClass?: VideoExtractionFailureStatusClass;
   retry?: VideoExtractionFailureRetry;
+  retryAfterSeconds?: number;
 }
 
 export interface SafeVideoExtractionSourceIdentity {
@@ -574,18 +576,17 @@ function downloadFailureGroup(
   const sourceIdentity = safeVideoExtractionSourceIdentity(source);
   const failureHost = error.telemetry?.finalHost ?? error.telemetry?.initialHost;
   const attempt = error.telemetry?.attempt;
+  const wait = error.telemetry?.retryAfterMs;
   const used = typeof attempt === "number" ? Math.max(0, attempt - 1) : 0;
   return {
     ...(sourceIdentity ? { sourceFingerprint: sourceIdentity.sourceFingerprint } : {}),
     ...((failureHost ?? sourceIdentity?.host) ? { host: failureHost ?? sourceIdentity?.host } : {}),
     statusClass: downloadStatusClass(error),
+    ...(wait !== undefined && { retryAfterSeconds: Math.ceil(wait / 1_000) }),
     retry: {
       phase: "download",
       used,
-      budget: Math.max(
-        used,
-        retryBudget(hostIsPacing(error.status, error.telemetry?.retryAfterMs)),
-      ),
+      budget: Math.max(used, retryBudget(hostIsPacing(error.status, wait))),
     },
   };
 }
