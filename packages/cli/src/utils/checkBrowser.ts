@@ -134,7 +134,7 @@ import type {
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
-import type { ProjectDir } from "./project.js";
+import { selectedEntry, type ProjectDir } from "./project.js";
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import {
   bufferLongFramesInPage,
@@ -468,9 +468,13 @@ function proxyFailedDraft(message: string): RuntimeDraft {
   return { code: "media_proxy_failed", severity: "warning", message, time: 0 };
 }
 
-async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
+async function loadCheckHtmlWithDeferredMedia(project: ProjectDir): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
+  const entryFile = selectedEntry(project);
+  const html = entryFile
+    ? await bundleWithLocalizedFonts(project.dir, undefined, { entryFile })
+    : await bundleWithLocalizedFonts(project.dir);
+  return withCapturePreviewMark(withNamedRuntime(html));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -501,6 +505,17 @@ async function prepareCheckPage(page: Page, deadline?: CheckDeadline): Promise<v
   await deadline?.preparePage(page);
 }
 
+function checkPageOptions(options: CheckOptions, deadline?: CheckDeadline) {
+  return {
+    navigationTimeoutMs: options.timeout,
+    renderReadyTimeoutMs: options.timeout,
+    renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+    browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+    probeOnCapturePage: true,
+    gpuDecision: deadline?.gpuDecision ?? {},
+  };
+}
+
 export async function runBrowserCheck(
   project: ProjectDir,
   options: CheckOptions,
@@ -509,7 +524,7 @@ export async function runBrowserCheck(
   deadline?: CheckDeadline,
   prelaunched?: PrelaunchedBrowser,
 ): Promise<CheckBrowserResult> {
-  const html = await loadCheckHtmlWithDeferredMedia(project.dir);
+  const html = await loadCheckHtmlWithDeferredMedia(project);
   const held = await heldVideosFor(project.dir, html, options, deadline);
   deadline?.enter("copies");
   let mediaCopies: MediaCopyFacts | undefined;
@@ -544,12 +559,10 @@ export async function runBrowserCheck(
   let helperOpen: Promise<HelperSession> | undefined;
   try {
     const launchSettleStart = Date.now();
+    const pageOptions = checkPageOptions(options, deadline);
     const session = await openSettledCompositionPage(html, server.url, {
-      navigationTimeoutMs: options.timeout,
-      renderReadyTimeoutMs: options.timeout,
-      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+      ...pageOptions,
       prelaunched,
-      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
       signal: deadline?.signal,
       onBrowser: deadline?.ownBrowser,
       onBrowserReady: deadline?.start,
@@ -574,7 +587,14 @@ export async function runBrowserCheck(
       samplingBrowserCount(options) > 1 &&
       !(await page.evaluate(() => !!document.querySelector("video")))
     ) {
-      helperSession = startHelperSession(html, server.url, options, deadline, project.dir, held);
+      helperSession = startHelperSession(
+        html,
+        server.url,
+        pageOptions,
+        deadline,
+        project.dir,
+        held,
+      );
       helperOpen = helperSession.opened.then((helper) => (openedHelper = helper));
     }
     const helpers = helperOpen?.then(
@@ -614,7 +634,7 @@ export async function runBrowserCheck(
     const finishPage = async (release: boolean) => {
       drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
       const readAlone = (starts: number[]) =>
-        readSceneStartsAlone(html, server.url, options, deadline, starts);
+        readSceneStartsAlone(html, server.url, pageOptions, deadline, starts);
       drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
       helperSession?.stop();
       const helper = await helperOpen?.catch(() => undefined);
@@ -734,7 +754,7 @@ interface HelperSession {
 function startHelperSession(
   html: string,
   url: string,
-  options: CheckOptions,
+  options: ReturnType<typeof checkPageOptions>,
   deadline: CheckDeadline | undefined,
   projectDir: string,
   held: HeldVideos,
@@ -763,7 +783,7 @@ function startHelperSession(
 async function openHelperSession(
   html: string,
   url: string,
-  options: CheckOptions,
+  options: ReturnType<typeof checkPageOptions>,
   deadline: CheckDeadline | undefined,
   projectDir: string,
   owner: { signal: AbortSignal; onBrowser: (browser: Browser) => void; held: HeldVideos },
@@ -771,10 +791,7 @@ async function openHelperSession(
   const sampleLog = sampleWindow([]);
   const clock = createRuntimeClock();
   const session = await openSettledCompositionPage(html, url, {
-    navigationTimeoutMs: options.timeout,
-    renderReadyTimeoutMs: options.timeout,
-    renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
-    browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+    ...options,
     signal: owner.signal,
     onBrowser: owner.onBrowser,
     beforeNavigate: async (page) => {
@@ -880,7 +897,10 @@ export async function captureFindingFrames(
     ? await prepareFindingInspector(project.dir, async (bundleOptions) => {
         const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
         return withCapturePreviewMark(
-          await bundleWithLocalizedFonts(project.dir, undefined, bundleOptions),
+          await bundleWithLocalizedFonts(project.dir, undefined, {
+            ...bundleOptions,
+            entryFile: selectedEntry(project),
+          }),
         );
       })
     : undefined;
@@ -950,7 +970,7 @@ async function withFindingCapturePage<T>(
   ) => Promise<T>,
   pageHtml?: string,
 ): Promise<T> {
-  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project.dir));
+  const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project));
   const held = await heldVideosFor(project.dir, html, options, deadline);
   const server = await serveStaticProjectHtml(
     project.dir,
@@ -965,8 +985,7 @@ async function withFindingCapturePage<T>(
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
   try {
     const session = await openSettledCompositionPage(html, server.url, {
-      navigationTimeoutMs: options.timeout,
-      renderReadyTimeoutMs: options.timeout,
+      ...checkPageOptions(options, deadline),
       renderReadyWarningSuffix: `capturing finding ${what}`,
       signal: deadline?.signal,
       onBrowser: deadline?.ownBrowser,
@@ -976,7 +995,6 @@ async function withFindingCapturePage<T>(
         await held.beforeNavigate(page);
       },
       onLoaded: held.onLoaded,
-      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
     });
     chromeBrowser = session.browser;
     await waitForPreferredSeekTarget(session.page);
@@ -1361,17 +1379,14 @@ async function slowSceneStartDrafts(
 async function readSceneStartsAlone(
   html: string,
   url: string,
-  options: CheckOptions,
+  options: ReturnType<typeof checkPageOptions>,
   deadline: CheckDeadline | undefined,
   starts: number[],
 ): Promise<PageSceneStarts | undefined> {
   let browser: Browser | undefined;
   try {
     const session = await openSettledCompositionPage(html, url, {
-      navigationTimeoutMs: options.timeout,
-      renderReadyTimeoutMs: options.timeout,
-      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
-      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+      ...options,
       signal: deadline?.signal,
       onBrowser: (launched) => {
         browser = launched;
@@ -2739,6 +2754,7 @@ const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "motion_frozen",
   "motion_selector_missing",
   "motion_selector_ambiguous",
+  "motion_hidden_in_window",
 ];
 
 function layoutCodeValue(value: unknown): LayoutIssueCode | null {
